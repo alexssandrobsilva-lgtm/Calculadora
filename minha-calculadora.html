@@ -1,1 +1,182 @@
 
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minha Calculadora de Tributos</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #eef3f7; color: #172b40; font: 16px system-ui, sans-serif; }
+  main { max-width: 800px; margin: 32px auto; padding: 24px; background: white; border-radius: 16px; }
+  h1 { margin-top: 0; }
+  fieldset { border: 1px solid #ccd7e2; border-radius: 10px; margin: 0 0 16px; padding: 16px; }
+  legend { font-weight: 650; }
+  .campos { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+  label { display: block; }
+  input:not([type="checkbox"]) {
+    display: block; width: 100%; padding: 9px; margin-top: 4px;
+    border: 1px solid #899bad; border-radius: 6px; font: inherit;
+  }
+  button { padding: 12px 20px; border: 0; border-radius: 8px; background: #135657; color: white; font: inherit; cursor: pointer; }
+  button:disabled { opacity: .65; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eef3f7; padding: 14px; border-radius: 8px; }
+  @media (max-width: 840px) { main { margin: 12px; } }
+</style>
+<main>
+  <h1>Minha Calculadora de Tributos</h1>
+  <form id="operacao">
+    <fieldset>
+      <legend>Operação e mercadoria</legend>
+      <div class="campos">
+        <label>Data do fato gerador <input name="data" type="date" min="2026-01-01" value="2027-03-10" required></label>
+        <label>UF <input name="uf" value="RS" pattern="[A-Za-z]{2}" required></label>
+        <label>Município (código IBGE) <input name="municipio" value="4314902" inputmode="numeric" pattern="[0-9]{7}" required></label>
+        <label>NCM <input name="ncm" value="22030000" inputmode="numeric" pattern="[0-9]{8}" required></label>
+        <label>CST de CBS e IBS <input name="cst" value="000" inputmode="numeric" pattern="[0-9]{3}" required></label>
+        <label>cClassTrib de CBS e IBS <input name="classTrib" value="000001" inputmode="numeric" pattern="[0-9]{6}" required></label>
+        <label>Quantidade <input name="quantidade" type="number" min="0.0001" step="any" value="12" required></label>
+        <label>Unidade <input name="unidade" value="LT" required></label>
+        <label id="campoBase">Base de CBS e IBS (R$) <input name="base" type="number" min="0" step="0.01" value="150" required></label>
+      </div>
+    </fieldset>
+    <fieldset id="aliquotas">
+      <legend>Alíquotas informadas para simulação</legend>
+      <div class="campos">
+        <label>CBS (%) <input name="cbs" type="number" min="0" step="any" value="8.8" required></label>
+        <label>IBS estadual (%) <input name="ibsUf" type="number" min="0" step="any" value="0.05" required></label>
+        <label>IBS municipal (%) <input name="ibsMun" type="number" min="0" step="any" value="0.05" required></label>
+      </div>
+      <p><label><input name="temIs" type="checkbox" checked> Informar Imposto Seletivo</label></p>
+      <fieldset id="seletivo">
+        <legend>Imposto Seletivo</legend>
+        <div class="campos">
+          <label>CST do IS <input name="cstIs" value="000" inputmode="numeric" pattern="[0-9]{3}" required></label>
+          <label>cClassTrib do IS <input name="classIs" value="000001" inputmode="numeric" pattern="[0-9]{6}" required></label>
+          <label>Base do IS (R$) <input name="baseIs" type="number" min="0" step="0.01" value="150" required></label>
+          <label>Alíquota ad valorem (%) <input name="aliquotaIs" type="number" min="0" step="any" value="10" required></label>
+          <label>IS informado na operação (R$) <input name="valorIs" type="number" min="0" step="0.01" value="15" required></label>
+        </div>
+      </fieldset>
+    </fieldset>
+    <button type="submit">Calcular</button>
+  </form>
+  <h2>Resultado</h2>
+  <pre id="resultado" role="status">Preencha a operação e clique em Calcular.</pre>
+  <details id="detalhes" hidden>
+    <summary>Ver resposta completa da API</summary>
+    <pre id="resposta"></pre>
+  </details>
+</main>
+<script>
+  const form = document.querySelector("#operacao");
+  const campos = form.elements;
+  const aliquotas = document.querySelector("#aliquotas");
+  const seletivo = document.querySelector("#seletivo");
+  const campoBase = document.querySelector("#campoBase");
+  const resultado = document.querySelector("#resultado");
+  const detalhes = document.querySelector("#detalhes");
+  const resposta = document.querySelector("#resposta");
+  const botao = form.querySelector("button");
+  const moeda = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+
+  function atualizarCampos() {
+    const simulacao = Number(campos.data.value.slice(0, 4)) >= 2027;
+    const temIs = simulacao && campos.temIs.checked;
+    aliquotas.hidden = aliquotas.disabled = !simulacao;
+    seletivo.hidden = seletivo.disabled = !temIs;
+    campoBase.hidden = campos.base.disabled = temIs;
+  }
+
+  campos.data.addEventListener("input", atualizarCampos);
+  campos.temIs.addEventListener("change", atualizarCampos);
+  atualizarCampos();
+
+  form.addEventListener("submit", async (evento) => {
+    evento.preventDefault();
+    botao.disabled = true;
+    detalhes.hidden = true;
+    resultado.textContent = "Consultando a API…";
+
+    const dados = new FormData(form);
+    const numero = (campo) => Number(dados.get(campo));
+    const item = {
+      numero: 1,
+      ncm: dados.get("ncm"),
+      cst: dados.get("cst"),
+      cClassTrib: dados.get("classTrib"),
+      quantidade: numero("quantidade"),
+      unidade: dados.get("unidade").trim().toUpperCase()
+    };
+
+    if (dados.has("base")) item.baseCalculo = numero("base");
+
+    if (dados.has("cbs")) {
+      item.aliquotasNominais = {
+        cbs: numero("cbs"),
+        ibsEstadual: numero("ibsUf"),
+        ibsMunicipal: numero("ibsMun")
+      };
+    }
+
+    if (dados.has("baseIs")) {
+      item.impostoSeletivo = {
+        cst: dados.get("cstIs"),
+        cClassTrib: dados.get("classIs"),
+        baseCalculo: numero("baseIs"),
+        quantidade: item.quantidade,
+        unidade: item.unidade,
+        impostoInformado: numero("valorIs")
+      };
+      item.aliquotasNominais.impostoSeletivo = { adValorem: numero("aliquotaIs") };
+    }
+
+    const operacao = {
+      id: crypto.randomUUID().replaceAll("-", ""),
+      versao: "1.0.0",
+      dhFatoGerador: `${dados.get("data")}T12:00:00-03:00`,
+      municipio: numero("municipio"),
+      uf: dados.get("uf").toUpperCase(),
+      itens: [item]
+    };
+
+    try {
+      const http = await fetch("/api/calculadora/observabilidade/regime-geral", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(operacao)
+      });
+
+      const json = await http.json().catch(() => null);
+      if (json) {
+        resposta.textContent = JSON.stringify(json, null, 2);
+        detalhes.hidden = false;
+      }
+      if (!http.ok) throw new Error(json?.detail || `A API retornou HTTP ${http.status}.`);
+
+      const calculo = json?.objetos?.[0];
+      if (!calculo) throw new Error("A API não retornou o resultado do item.");
+
+      const { estadoItem, erros = [] } = calculo;
+      if (!["CALCULADO", "CALCULO_SIMULADO"].includes(estadoItem)) {
+        const mensagens = erros.map((erro) => erro.detail || erro.title || erro.code);
+        throw new Error([estadoItem, ...mensagens].join("\n"));
+      }
+
+      const totais = json.total?.tribCalc;
+      const ibsCbs = totais?.IBSCBSTot;
+      const formatar = (valor) => valor == null ? "—" : moeda.format(Number(valor));
+
+      resultado.textContent = [
+        estadoItem === "CALCULO_SIMULADO" ? "Simulação com alíquotas informadas" : "Cálculo concluído",
+        `CBS: ${formatar(ibsCbs?.gCBS?.vCBS)}`,
+        `IBS: ${formatar(ibsCbs?.gIBS?.vIBS)}`,
+        `Imposto Seletivo: ${formatar(totais?.ISTot?.vIS)}`
+      ].join("\n");
+    } catch (erro) {
+      resultado.textContent = erro.message;
+    } finally {
+      botao.disabled = false;
+    }
+  });
+</script>
+</html>
